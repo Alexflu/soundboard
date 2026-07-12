@@ -5,16 +5,35 @@
  * electron renderer process from here and communicate with the other processes
  * through IPC.
  *
- * When running `yarn build` or `yarn build-main`, this file is compiled to
+ * When running `yarn build` or `yarn build:main`, this file is compiled to
  * `./src/main.prod.js` using webpack. This gives us some performance wins.
  */
-import 'core-js/stable';
-import 'regenerator-runtime/runtime';
+import 'core-js/stable/index.js';
+import 'regenerator-runtime/runtime.js';
 import path from 'path';
-import { app, BrowserWindow, Menu, nativeImage, shell, Tray } from 'electron';
-import { autoUpdater } from 'electron-updater';
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  nativeImage,
+  shell,
+  Tray,
+  session,
+} from 'electron';
 import log from 'electron-log';
 import MenuBuilder from './menu';
+import PassiveShortcutManager, {
+  PassiveKeyboardHook,
+} from './infrastructure/PassiveShortcutManager';
+
+const { autoUpdater } = require('electron-updater');
+
+type UiohookModule = {
+  uIOhook: PassiveKeyboardHook;
+  UiohookKey: Record<string, number>;
+};
 
 export default class AppUpdater {
   constructor() {
@@ -25,6 +44,33 @@ export default class AppUpdater {
 }
 
 let mainWindow: BrowserWindow | null = null;
+let shortcutManager: PassiveShortcutManager | null = null;
+
+const initializePassiveShortcuts = () => {
+  if (shortcutManager) {
+    return true;
+  }
+
+  try {
+    const { uIOhook, UiohookKey } = require('uiohook-napi') as UiohookModule;
+    const manager = new PassiveShortcutManager(
+      uIOhook,
+      UiohookKey,
+      (accelerator) => {
+        mainWindow?.webContents.send('shortcut:triggered', accelerator);
+      }
+    );
+    if (!manager.start()) {
+      log.error('Passive global keyboard listener could not start');
+      return false;
+    }
+    shortcutManager = manager;
+    return true;
+  } catch (error) {
+    log.error('Passive global keyboard listener is unavailable', error);
+    return false;
+  }
+};
 
 if (process.env.NODE_ENV === 'production') {
   const sourceMapSupport = require('source-map-support');
@@ -39,14 +85,15 @@ if (
 }
 
 const installExtensions = async () => {
-  const installer = require('electron-devtools-installer');
-  const forceDownload = !!process.env.UPGRADE_EXTENSIONS;
-  const extensions = ['REACT_DEVELOPER_TOOLS'];
+  const reactDevToolsPath = process.env.REACT_DEVELOPER_TOOLS_PATH;
+  if (!reactDevToolsPath) {
+    return;
+  }
+
   try {
-    await installer.default(
-      extensions.map((name) => installer[name]),
-      forceDownload
-    );
+    await session.defaultSession.loadExtension(reactDevToolsPath, {
+      allowFileAccess: true,
+    });
   } catch {
     // React DevTools are optional in development.
   }
@@ -76,10 +123,71 @@ const createWindow = async () => {
     icon: getAssetPath('logo.png'),
     webPreferences: {
       nodeIntegration: true,
-      enableRemoteModule: true,
       contextIsolation: false,
     },
   });
+
+  initializePassiveShortcuts();
+
+  ipcMain.on('window:minimize', () => {
+    mainWindow?.minimize();
+  });
+
+  ipcMain.on('window:toggle-maximize', () => {
+    if (!mainWindow) {
+      return;
+    }
+    if (mainWindow.isMaximized()) {
+      mainWindow.unmaximize();
+    } else {
+      mainWindow.maximize();
+    }
+  });
+
+  ipcMain.on('window:hide', () => {
+    mainWindow?.hide();
+  });
+
+  ipcMain.on('app:getPath', (event, pathName) => {
+    event.returnValue = app.getPath(pathName);
+  });
+
+  ipcMain.on('shortcut:register', (event, accelerator: string) => {
+    event.returnValue = shortcutManager?.register(accelerator) ?? false;
+  });
+
+  ipcMain.on('shortcut:unregister', (_event, accelerator: string) => {
+    shortcutManager?.unregister(accelerator);
+  });
+
+  ipcMain.on('shortcut:suspend', (event) => {
+    shortcutManager?.suspend();
+    event.returnValue = shortcutManager !== null;
+  });
+
+  ipcMain.on('shortcut:resume', () => {
+    shortcutManager?.resume();
+  });
+
+  ipcMain.handle(
+    'dialog:choose-sounds-json',
+    async (_event, currentPath?: string) => {
+      const window = mainWindow;
+      if (!window) {
+        return '';
+      }
+
+      const defaultPath = currentPath
+        ? path.dirname(currentPath)
+        : app.getPath('userData');
+      const result = await dialog.showOpenDialog(window, {
+        defaultPath,
+        properties: ['openFile'],
+        filters: [{ name: 'JSON files', extensions: ['json'] }],
+      });
+      return result.canceled ? '' : result.filePaths[0] || '';
+    }
+  );
 
   const logoIco = nativeImage
     .createFromPath(getAssetPath('logo.ico'))
@@ -103,7 +211,7 @@ const createWindow = async () => {
   );
   tray.setToolTip('Soundboard');
   tray.setIgnoreDoubleClickEvents(true);
-  tray.on('click', (_) => mainWindow?.show());
+  tray.on('click', () => mainWindow?.show());
 
   mainWindow.loadURL(`file://${__dirname}/index.html`);
 
@@ -129,9 +237,9 @@ const createWindow = async () => {
   menuBuilder.buildMenu();
 
   // Open urls in the user's browser
-  mainWindow.webContents.on('new-window', (event, url) => {
-    event.preventDefault();
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     shell.openExternal(url);
+    return { action: 'deny' };
   });
 
   if (app.isPackaged) {
@@ -146,17 +254,30 @@ const createWindow = async () => {
  */
 
 app.on('window-all-closed', () => {
-  // Respect the OSX convention of having the application in memory even
+  // Respect the OSX convention of having application in memory even
   // after all windows have been closed
   if (process.platform !== 'darwin') {
     app.quit();
   }
 });
 
+app.on('will-quit', () => {
+  shortcutManager?.stop();
+  shortcutManager = null;
+  ipcMain.removeAllListeners('window:minimize');
+  ipcMain.removeAllListeners('window:toggle-maximize');
+  ipcMain.removeAllListeners('window:hide');
+  ipcMain.removeAllListeners('app:getPath');
+  ipcMain.removeAllListeners('shortcut:register');
+  ipcMain.removeAllListeners('shortcut:unregister');
+  ipcMain.removeAllListeners('shortcut:suspend');
+  ipcMain.removeAllListeners('shortcut:resume');
+  ipcMain.removeHandler('dialog:choose-sounds-json');
+});
+
 app.whenReady().then(createWindow).catch(console.log);
 
 app.on('activate', () => {
-  // On macOS it's common to re-create a window in the app when the
-  // dock icon is clicked and there are no other windows open.
+  // On macOS it is common to re-create a window if there are no windows open.
   if (mainWindow === null) createWindow();
 });

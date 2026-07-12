@@ -37,6 +37,12 @@ class OptionsDevice {
   }
 }
 
+type SelectStyle = Record<string, unknown>;
+
+type OptionState = {
+  isSelected: boolean;
+};
+
 const ChooseAudioOutput = () => {
   const [optionsDevices, setOptionsDevices] = useState([] as OptionsDevice[]);
   const [selectedOption, setSelectedOption] = useState(
@@ -71,7 +77,7 @@ const ChooseAudioOutput = () => {
   };
 
   const customStyles = {
-    option: (base: any, state: any) => ({
+    option: (base: SelectStyle, state: OptionState) => ({
       ...base,
       borderBottom: '1px solid #e0e0e0',
       backgroundColor: '#2d2d2d',
@@ -80,7 +86,7 @@ const ChooseAudioOutput = () => {
         backgroundColor: '#3e3e3e',
       },
     }),
-    control: (base: any) => ({
+    control: (base: SelectStyle) => ({
       ...base,
       backgroundColor: '#2d2d2d',
       borderColor: '#e0e0e0 !important',
@@ -89,11 +95,11 @@ const ChooseAudioOutput = () => {
       width: '45vw',
       marginLeft: '12px',
     }),
-    singleValue: (base: any) => ({
+    singleValue: (base: SelectStyle) => ({
       ...base,
       color: '#e0e0e0',
     }),
-    menu: (base: any) => ({
+    menu: (base: SelectStyle) => ({
       ...base,
       backgroundColor: '#2d2d2d',
       border: '1px solid #e0e0e0',
@@ -103,10 +109,14 @@ const ChooseAudioOutput = () => {
   return (
     <div className="choose-audio-output">
       <span className="label">Choose audio output:</span>
-      <Select
+      <Select<OptionsDevice, false>
         styles={customStyles}
         value={selectedOption}
-        onChange={(value: any, _: any) => onSelect(value as OptionsDevice)}
+        onChange={(value: OptionsDevice | null) => {
+          if (value) {
+            onSelect(value);
+          }
+        }}
         options={optionsDevices}
       />
     </div>

@@ -6,13 +6,15 @@
   "main": "./main.prod.js",
   "scripts": {
     "electron-rebuild": "node -r ../.erb/scripts/BabelRegister.js ../.erb/scripts/ElectronRebuild.js",
-    "postinstall": "yarn electron-rebuild"
+    "postinstall": "node -r ../.erb/scripts/BabelRegister.js ../.erb/scripts/ElectronRebuild.js"
+  },
+  "dependencies": {
+    "uiohook-napi": "^1.5.5"
   },
   "author": {
     "name": "Glecun",
     "email": "gregoire.lecun@gmail.com",
     "url": "https://github.com/Glecun"
   },
-  "license": "MIT",
-  "dependencies": {}
+  "license": "MIT"
 }

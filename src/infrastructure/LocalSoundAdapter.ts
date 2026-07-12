@@ -1,24 +1,25 @@
+import fs from 'fs';
+import path from 'path';
 import { toast } from 'react-toastify';
-import { LocalSoundFileJson, LocalSoundJson } from './dto/LocalSoundJson';
+import LocalSoundFileJson, {
+  LocalSoundJsonData,
+} from './dto/LocalSoundFileJson';
+import LocalSoundJson from './dto/LocalSoundJson';
 import Sound from '../domain/entities/Sound';
 
-const fs = require('fs');
+type DropPosition = 'before' | 'after';
 
 class LocalSoundAdapter {
   getSounds(pathToSoundsJson: string): Sound[] {
-    let rawData;
-    try {
-      rawData = fs.readFileSync(pathToSoundsJson);
-    } catch (e) {
-      toast.info(
-        `Cannot read file ${pathToSoundsJson}, please set sounds.json in settings`
-      );
-    }
+    const localSoundsFileJson = this.readSoundsFile(pathToSoundsJson);
 
-    const localSoundsFileJson: LocalSoundFileJson = rawData
-      ? LocalSoundAdapter.parseJson(rawData)
-      : new LocalSoundFileJson([]);
     return localSoundsFileJson.soundboardEntries
+      .filter(
+        (entry) =>
+          typeof entry?.file === 'string' &&
+          entry.file.trim().length > 0 &&
+          fs.existsSync(entry.file)
+      )
       .map((localSoundJson) =>
         LocalSoundJson.fromLocalSoundJson(localSoundJson)
       )
@@ -26,41 +27,148 @@ class LocalSoundAdapter {
   }
 
   addSound(pathToSoundsJson: string, soundPath: string) {
+    if (!soundPath || !fs.existsSync(soundPath)) {
+      toast.info(`Cannot add file ${soundPath || '(unknown path)'}`);
+      return;
+    }
+
     try {
-      const rawData = fs.readFileSync(pathToSoundsJson);
-      const localSoundsFileJson = LocalSoundAdapter.parseJson(rawData);
+      const localSoundsFileJson = this.readSoundsFile(pathToSoundsJson);
+      const pathParser = /^[A-Za-z]:[\\/]/.test(soundPath)
+        ? path.win32
+        : path.posix;
+      const name =
+        pathParser.basename(soundPath, pathParser.extname(soundPath)) ||
+        'Untitled sound';
       localSoundsFileJson.soundboardEntries.push(
-        new LocalSoundJson([], soundPath)
+        new LocalSoundJson([], soundPath, name, 1)
       );
-      fs.writeFileSync(pathToSoundsJson, JSON.stringify(localSoundsFileJson));
-    } catch (e) {
+      LocalSoundAdapter.writeSoundsFile(pathToSoundsJson, localSoundsFileJson);
+    } catch (error) {
       toast.info(`Cannot add file ${soundPath}`);
-      console.log(e);
     }
   }
 
   removeSound(pathToSoundsJson: string, soundPath: string) {
     try {
-      const rawData = fs.readFileSync(pathToSoundsJson);
-      const localSoundsFileJson = LocalSoundAdapter.parseJson(rawData);
+      const localSoundsFileJson = this.readSoundsFile(pathToSoundsJson);
       localSoundsFileJson.soundboardEntries = localSoundsFileJson.soundboardEntries.filter(
-        (sound) => !soundPath.includes(sound.file)
+        (sound) => LocalSoundAdapter.toFileUrl(sound.file) !== soundPath
       );
-      fs.writeFileSync(pathToSoundsJson, JSON.stringify(localSoundsFileJson));
-    } catch (e) {
+      LocalSoundAdapter.writeSoundsFile(pathToSoundsJson, localSoundsFileJson);
+    } catch (error) {
       toast.info(`Cannot remove file ${soundPath}`);
-      console.log(e);
     }
   }
 
-  private static parseJson(rawData: any): LocalSoundFileJson {
+  setSoundVolume(pathToSoundsJson: string, soundPath: string, volume: number) {
     try {
-      return JSON.parse(rawData);
-    } catch (e) {
-      toast.error(`Cannot parse json: ${rawData}`);
-      console.error(e);
+      const localSoundsFileJson = this.readSoundsFile(pathToSoundsJson);
+      const normalizedVolume = Math.min(1, Math.max(0, volume));
+      localSoundsFileJson.soundboardEntries.forEach((entry) => {
+        if (LocalSoundAdapter.toFileUrl(entry.file) === soundPath) {
+          entry.volume = normalizedVolume;
+        }
+      });
+      LocalSoundAdapter.writeSoundsFile(pathToSoundsJson, localSoundsFileJson);
+    } catch (error) {
+      toast.info('Cannot save sound volume');
+    }
+  }
+
+  reorderSounds(
+    pathToSoundsJson: string,
+    sourceSoundPath: string,
+    targetSoundPath: string,
+    position: DropPosition = 'after'
+  ) {
+    if (sourceSoundPath === targetSoundPath) {
+      return;
+    }
+
+    try {
+      const localSoundsFileJson = this.readSoundsFile(pathToSoundsJson);
+      const entries = localSoundsFileJson.soundboardEntries;
+      const sourceIndex = LocalSoundAdapter.findEntryIndex(
+        entries,
+        sourceSoundPath
+      );
+      if (sourceIndex < 0) {
+        return;
+      }
+
+      const [movedEntry] = entries.splice(sourceIndex, 1);
+      const targetIndex = LocalSoundAdapter.findEntryIndex(
+        entries,
+        targetSoundPath
+      );
+      if (targetIndex < 0) {
+        return;
+      }
+
+      entries.splice(
+        targetIndex + (position === 'after' ? 1 : 0),
+        0,
+        movedEntry
+      );
+      LocalSoundAdapter.writeSoundsFile(pathToSoundsJson, localSoundsFileJson);
+    } catch (error) {
+      toast.info('Cannot reorder sounds');
+    }
+  }
+
+  private static findEntryIndex(
+    entries: LocalSoundJsonData[],
+    soundPath: string
+  ) {
+    return entries.findIndex(
+      (entry) => LocalSoundAdapter.toFileUrl(entry.file) === soundPath
+    );
+  }
+
+  private readSoundsFile(pathToSoundsJson: string): LocalSoundFileJson {
+    try {
+      const rawData = fs.readFileSync(pathToSoundsJson, 'utf8');
+      return this.parseJson(rawData);
+    } catch (error) {
+      toast.info(
+        `Cannot read file ${pathToSoundsJson}, please set sounds.json in settings`
+      );
       return new LocalSoundFileJson([]);
     }
+  }
+
+  private static writeSoundsFile(
+    pathToSoundsJson: string,
+    localSoundsFileJson: LocalSoundFileJson
+  ) {
+    fs.writeFileSync(
+      pathToSoundsJson,
+      JSON.stringify(localSoundsFileJson),
+      'utf8'
+    );
+  }
+
+  private parseJson(rawData: Buffer | string): LocalSoundFileJson {
+    try {
+      const parsed = JSON.parse(rawData.toString());
+      return new LocalSoundFileJson(
+        Array.isArray(parsed.soundboardEntries) ? parsed.soundboardEntries : []
+      );
+    } catch {
+      toast.error(`${this.constructor.name}: Cannot parse sounds json file`);
+      return new LocalSoundFileJson([]);
+    }
+  }
+
+  private static toFileUrl(filePath: string): string {
+    const isWindowsPath = /^[A-Za-z]:[\\/]/.test(filePath);
+    const normalizedPath = isWindowsPath
+      ? filePath.replace(/\\/g, '/')
+      : filePath;
+    return new URL(
+      isWindowsPath ? `file:///${normalizedPath}` : `file://${normalizedPath}`
+    ).href;
   }
 }
 
