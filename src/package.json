@@ -1,7 +1,7 @@
 {
   "name": "soundboard",
   "productName": "soundboard",
-  "version": "0.0.7",
+  "version": "1.0.0",
   "description": "soundboard desktop app",
   "type": "commonjs",
   "main": "./main.prod.js",
